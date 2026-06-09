@@ -76,6 +76,37 @@ def parse_args() -> argparse.Namespace:
         "Without this flag, the script only logs the returned actions " \
         "without sending to real robot.",
     )
+    parser.add_argument(
+        "--dry-run",
+        default=False,
+        action="store_true",
+        help="Run inference and logging without sending actions to Isaac Sim.",
+    )
+    parser.add_argument(
+        "--max-steps",
+        type=int,
+        default=0,
+        help="Stop after this many observations. 0 means run forever.",
+    )
+    parser.add_argument(
+        "--max-delta-rad",
+        type=float,
+        default=0.0,
+        help=(
+            "Limit each simulated joint target to current_joint +/- this value in radians. "
+            "Set 0 to disable."
+        ),
+    )
+    parser.add_argument(
+        "--camera3-source",
+        type=str,
+        default="camera3",
+        choices=["camera3", "camera2", "camera1"],
+        help=(
+            "Which image to feed into observation.images.camera3. "
+            "Use camera2/camera1 to test whether a low-information wrist view is hurting inference."
+        ),
+    )
     # log
     parser.add_argument(
         "--log_hz",
@@ -106,6 +137,18 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+def save_observation_image(image_tensor: torch.Tensor, path: Path) -> None:
+    """Save a preprocessed image tensor for debugging."""
+    image = image_tensor.detach().cpu().squeeze().numpy()
+    if image.ndim != 3:
+        raise ValueError(f"Expected 3D image tensor after squeeze, got shape {image.shape}")
+    if image.shape[0] in (1, 3):
+        image = np.transpose(image, (1, 2, 0))
+    image = np.clip(image, 0.0, 1.0)
+    image_uint8 = (image * 255).astype(np.uint8)
+    Image.fromarray(image_uint8).save(path)
+
+
 if __name__ == "__main__":
 
     current_time = time.strftime("%Y%m%d_%H%M%S")
@@ -118,8 +161,9 @@ if __name__ == "__main__":
     # to receive observation as input
     obs_context = zmq.Context()
     obs_socket = obs_context.socket(zmq.SUB)
-    obs_socket.connect(INPUT_OBSERVATION_SOCKET)
+    obs_socket.setsockopt(zmq.CONFLATE, 1)
     obs_socket.setsockopt(zmq.SUBSCRIBE, b"")
+    obs_socket.connect(INPUT_OBSERVATION_SOCKET)
 
     # to receive a signal to decide if empty current action chunk
     signal_context = zmq.Context()
@@ -231,6 +275,24 @@ if __name__ == "__main__":
             # convert img into RGB
             img2 = cv2.cvtColor(img2, cv2.COLOR_BGR2RGB)
 
+            # image 3: optional wrist / additional camera
+            if "img3" in data:
+                img3_vec = data["img3"]
+                encoded_flag = int(data.get("img3_encoded", np.array([1]))[0])
+                if encoded_flag == 1:
+                    buf3 = np.frombuffer(img3_vec.tobytes(), dtype=np.uint8)
+                    img3 = cv2.imdecode(buf3, cv2.IMREAD_COLOR)
+                else:
+                    img3 = img3_vec.reshape((480, 640, 3))
+                img3 = cv2.cvtColor(img3, cv2.COLOR_BGR2RGB)
+            else:
+                img3 = img2.copy()
+
+            if args.camera3_source == "camera2":
+                img3 = img2.copy()
+            elif args.camera3_source == "camera1":
+                img3 = img1.copy()
+
             # joint state
             obs = joint_state_rad2pos(
                 rad_joint_state=joints,
@@ -238,6 +300,7 @@ if __name__ == "__main__":
             )
             obs["camera1"] = img1
             obs["camera2"] = img2
+            obs["camera3"] = img3
 
             # build frame
             obs_frame = build_inference_frame(
@@ -251,16 +314,9 @@ if __name__ == "__main__":
 
             # save images in obs
             if args.record_images and count % args.log_hz == 0:
-                # cam1
-                cam1_img = obs['observation.images.camera1'].cpu().detach().numpy().squeeze().reshape(480, 640, 3)
-                cam1_img_uint8 = (cam1_img * 255).astype(np.uint8)
-                cam1_img_uint8_save = Image.fromarray(cam1_img_uint8)  # expects RGB order
-                cam1_img_uint8_save.save(record_folder / f"obs_cam1_{count}.png")
-                # cam2
-                cam2_img = obs['observation.images.camera2'].cpu().detach().numpy().squeeze().reshape(480, 640, 3)
-                cam2_img_uint8 = (cam2_img * 255).astype(np.uint8)
-                cam2_img_uint8_save = Image.fromarray(cam2_img_uint8)  # expects RGB order
-                cam2_img_uint8_save.save(record_folder / f"obs_cam2_{count}.png")
+                save_observation_image(obs["observation.images.camera1"], record_folder / f"obs_cam1_{count}.png")
+                save_observation_image(obs["observation.images.camera2"], record_folder / f"obs_cam2_{count}.png")
+                save_observation_image(obs["observation.images.camera3"], record_folder / f"obs_cam3_{count}.png")
 
             # if receive a stop signal from safety estimator,
             # empty the current action chunk
@@ -309,15 +365,30 @@ if __name__ == "__main__":
                 pos_joint_state=raw_action,
                 calibration=SO101_FOLLOWER_NEW_CALIB,
             )
+            unclipped_sim_action = sim_action.copy()
+            if args.max_delta_rad > 0:
+                delta = np.clip(sim_action - joints, -args.max_delta_rad, args.max_delta_rad)
+                sim_action = joints + delta
             if count % args.log_hz == 0:
+                print_joints = ', '.join(f"{value:2f}" for value in joints.tolist())
+                logging.info(f"Current simulated robot joints (radian): [{print_joints}]")
                 print_action = ', '.join(f"{value:2f}" for value in sim_action.tolist())
                 logging.info(f"Actions sent to simulated robot (radian): [{print_action}]")
+                if args.max_delta_rad > 0:
+                    print_unclipped = ', '.join(f"{value:2f}" for value in unclipped_sim_action.tolist())
+                    logging.info(f"Unclipped simulated robot action (radian): [{print_unclipped}]")
             print()
 
             # send actions to zmq socket
-            act_socket.send(sim_action.tobytes())
+            if args.dry_run:
+                logging.info("Dry run: no actions are sent to simulated robot.")
+            else:
+                act_socket.send(sim_action.tobytes())
 
             count += 1
+            if args.max_steps > 0 and count >= args.max_steps:
+                logging.info(f"Reached max steps: {args.max_steps}")
+                break
 
     except KeyboardInterrupt:
         logging.info("Ctrl-C received")

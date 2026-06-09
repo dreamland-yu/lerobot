@@ -167,6 +167,26 @@ wandb/
 data/
 outputs/
 
+# Isaac Sim / VLA local runtime artifacts
+isaacsim_sim2real/logs/
+vla_debug*/
+vla_*_debug*/
+recordings/
+
+# Model and package caches
+hf_cache/
+huggingface/
+pip_cache/
+conda/
+envs/
+
+# Large model/checkpoint artifacts
+*.ckpt
+*.pth
+*.pt
+*.safetensors
+checkpoints/
+
 # Translations
 *.mo
 *.pot

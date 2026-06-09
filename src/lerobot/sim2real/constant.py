@@ -133,6 +133,15 @@ OBS_FEATURES = {
             'channels',
         ],
     },
+    'observation.images.camera3': {
+        'dtype': 'video',
+        'shape': (480, 640, 3),
+        'names': [
+            'height',
+            'width',
+            'channels',
+        ],
+    },
 }
 
 DATASET_FEATURES = {**ACTION_FEATURES, **OBS_FEATURES}
