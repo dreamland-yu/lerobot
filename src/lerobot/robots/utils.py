@@ -36,6 +36,10 @@ def make_robot_from_config(config: RobotConfig) -> Robot:
         from .so101_follower import SO101Follower
 
         return SO101Follower(config)
+    elif config.type == "isaacsim_so101":
+        from .isaacsim_so101 import IsaacSimSO101
+
+        return IsaacSimSO101(config)
     elif config.type == "lekiwi":
         from .lekiwi import LeKiwi
 
