@@ -210,9 +210,9 @@ cd /home/dreamland/lerobot_mylovelyaxe/isaacsim_sim2real/scripts
 python so101_follower_smolvla.py \
   --task "pick the red block" \
   --device cuda \
-  --log_hz 1 \
-  --max-steps 80 \
-  --max-delta-rad 0.03 \
+  --log_hz 5 \
+  --max-steps 500 \
+  --max-delta-rad 0.08 \
   --camera3-source camera3
 ```
 
